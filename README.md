@@ -59,6 +59,7 @@ For Hugging Face Spaces, select the ZeroGPU hardware and use `app.py` as the Gra
 - Only face regions are restored. RetinaFace detection, bounding-box tracking, smoothed boxes, and feathered masks limit changes and reduce temporal flicker.
 - Output is assembled from lossless PNG frame files into one H.264 MP4 using FFmpeg (`slow`, CRF 18, `yuv420p`). The original audio stream is mapped once and encoded as AAC. Output is returned only after FFprobe validates the result, duration, frame rate, and audio presence.
 - `RESTORATION_MAX_UPLOAD_BYTES` sets the upload limit (default 1,000,000,000 bytes).
+- Set `RESTORATION_UPLOAD_DIR` when Gradio's temporary upload directory is customized; otherwise the backend accepts uploads from Gradio's configured temporary directory.
 - Completed jobs retain the result and manifest; source/intermediate frames are deleted after successful validation. Expired job directories are cleaned at startup after seven days. Call `clean_expired_jobs(max_age_days=...)` for a custom retention period.
 - A manifest contains job status, actual completed-frame/chunk counts, media metadata, errors, and the chunk completion index list. Jobs left queued/running after a process restart are marked `interrupted`. Use Resume to continue from completed chunks. Cancellation is cooperative and checked between frames.
 
