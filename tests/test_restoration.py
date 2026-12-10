@@ -12,8 +12,11 @@ class VideoAnalysisTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.video = Path(self.temp_dir.name) / "sample.mp4"
         self.video.write_bytes(b"video")
+        self.upload_roots_patch = patch("restoration._upload_roots", return_value=[self.video.parent])
+        self.upload_roots_patch.start()
 
     def tearDown(self):
+        self.upload_roots_patch.stop()
         self.temp_dir.cleanup()
 
     @patch("restoration.subprocess.run")
@@ -46,6 +49,13 @@ class VideoAnalysisTests(unittest.TestCase):
         image.write_text("not a video")
         with self.assertRaisesRegex(restoration.RestorationError, "Unsupported video format"):
             restoration.analyze_video(image)
+
+    def test_rejects_video_outside_upload_root(self):
+        with tempfile.TemporaryDirectory() as outside:
+            path = Path(outside) / "sample.mp4"
+            path.write_bytes(b"video")
+            with self.assertRaisesRegex(restoration.RestorationError, "configured Gradio upload directory"):
+                restoration.analyze_video(path)
 
     def test_fraction_handles_unknown_values(self):
         self.assertIsNone(restoration._fraction("N/A"))

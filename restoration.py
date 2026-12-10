@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import uuid
 from fractions import Fraction
@@ -64,6 +65,8 @@ def _video_path(value: Any) -> Path:
     path = Path(str(value)).expanduser().resolve()
     if not path.is_file():
         raise RestorationError("The uploaded video could not be found.")
+    if not any(path.is_relative_to(root) for root in _upload_roots()):
+        raise RestorationError("Video uploads must come from the configured Gradio upload directory.")
     if path.suffix.lower() not in ALLOWED_EXTENSIONS:
         raise RestorationError("Unsupported video format. Use MP4, MOV, MKV, WebM, AVI, or M4V.")
     if path.stat().st_size > MAX_UPLOAD_BYTES:
@@ -71,9 +74,13 @@ def _video_path(value: Any) -> Path:
     return path
 
 
-def analyze_video(video: Any) -> dict[str, Any]:
-    """Return media metadata from FFprobe without loading the video into memory."""
-    path = _video_path(video)
+def _upload_roots() -> list[Path]:
+    configured = os.environ.get("RESTORATION_UPLOAD_DIR") or os.environ.get("GRADIO_TEMP_DIR")
+    roots = [Path(configured).expanduser().resolve()] if configured else [Path(tempfile.gettempdir(), "gradio").resolve()]
+    return roots
+
+
+def _probe_video(path: Path) -> dict[str, Any]:
     try:
         completed = subprocess.run(
             [
@@ -111,6 +118,11 @@ def analyze_video(video: Any) -> dict[str, Any]:
     }
 
 
+def analyze_video(video: Any) -> dict[str, Any]:
+    """Return media metadata from FFprobe without loading the video into memory."""
+    return _probe_video(_video_path(video))
+
+
 def _probe_frame_timestamps(video: Path) -> list[float | None]:
     try:
         completed = subprocess.run(
@@ -138,9 +150,17 @@ def _probe_frame_timestamps(video: Path) -> list[float | None]:
 
 
 def _job_dir(job_id: str) -> Path:
-    if not re.fullmatch(r"[a-f0-9]{32}", job_id or ""):
+    if not isinstance(job_id, str) or not re.fullmatch(r"[a-f0-9]{32}", job_id):
         raise RestorationError("Invalid job ID.")
-    return DATA_DIR / job_id
+    try:
+        normalized_id = uuid.UUID(hex=job_id).hex
+    except ValueError as error:
+        raise RestorationError("Invalid job ID.") from error
+    root = DATA_DIR.resolve()
+    candidate = (root / normalized_id).resolve()
+    if not candidate.is_relative_to(root):
+        raise RestorationError("Invalid job ID.")
+    return candidate
 
 
 def _manifest_path(job_id: str) -> Path:
@@ -579,7 +599,7 @@ def _encode_result(
         raise RestorationError("FFmpeg is required. Install FFmpeg and ensure ffmpeg is on PATH.") from error
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise RestorationError(f"FFmpeg could not reconstruct the output video: {error}") from error
-    validated = analyze_video(output_path)
+    validated = _probe_video(output_path)
     if not output_path.is_file() or output_path.stat().st_size == 0:
         raise RestorationError("FFmpeg returned without creating a valid output file.")
     if abs(validated["duration_seconds"] - metadata["duration_seconds"]) > max(0.1, 1 / metadata["frame_rate"]):
@@ -661,9 +681,9 @@ def record_job_error(job_id: str) -> dict[str, Any]:
 
 def get_job_result(job_id: str) -> str:
     manifest = _read_manifest(job_id)
-    if manifest["status"] != "completed" or not manifest.get("result_file"):
+    if manifest["status"] != "completed" or manifest.get("result_file") != "enhanced.mp4":
         raise RestorationError("The output is not available until processing and validation are complete.")
-    result = _job_dir(job_id) / manifest["result_file"]
+    result = _job_dir(job_id) / "enhanced.mp4"
     if not result.is_file() or result.stat().st_size == 0:
         raise RestorationError("The validated result file is no longer available.")
     return str(result)
@@ -688,19 +708,19 @@ def clean_expired_jobs(max_age_days: int = 7) -> int:
 
 def recover_interrupted_jobs() -> int:
     """Mark jobs left running by a prior process as resumable."""
-    if not DATA_DIR.is_dir():
+    root = DATA_DIR.resolve()
+    if not root.is_dir():
         return 0
     recovered = 0
-    for path in DATA_DIR.glob("*/manifest.json"):
+    for path in root.glob("*/manifest.json"):
         try:
+            path.resolve().relative_to(root)
             manifest = json.loads(path.read_text(encoding="utf-8"))
             if manifest.get("status") in {"queued", "running", "cancelling"}:
                 manifest["status"] = "interrupted"
                 manifest["error"] = "The worker stopped before this job completed. Resume to continue."
-                temporary = path.with_suffix(".tmp")
-                temporary.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-                temporary.replace(path)
+                _write_manifest(path.parent.name, manifest)
                 recovered += 1
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError, json.JSONDecodeError, RestorationError):
             continue
     return recovered
