@@ -63,10 +63,10 @@ def _video_path(value: Any) -> Path:
     if not value:
         raise RestorationError("Upload a video file to continue.")
     path = Path(str(value)).expanduser().resolve()
-    if not path.is_file():
-        raise RestorationError("The uploaded video could not be found.")
     if not any(path.is_relative_to(root) for root in _upload_roots()):
         raise RestorationError("Video uploads must come from the configured Gradio upload directory.")
+    if not path.is_file():
+        raise RestorationError("The uploaded video could not be found.")
     if path.suffix.lower() not in ALLOWED_EXTENSIONS:
         raise RestorationError("Unsupported video format. Use MP4, MOV, MKV, WebM, AVI, or M4V.")
     if path.stat().st_size > MAX_UPLOAD_BYTES:
